@@ -30,6 +30,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y python3-pil
       - run: npm test
       - run: |
           for script in scripts/build-deb.sh scripts/build-linux.sh scripts/publish-aur.sh packaging/aur/PKGBUILD.in; do
@@ -40,7 +41,7 @@ jobs:
           node --check scripts/smoke-test.mjs
 
   prepare:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -61,7 +62,7 @@ jobs:
           revision=$(jq -er '.packagingRevision' metadata.json)
           tag="port-v${version}-r${revision}"
           should_build=true
-          if gh release view "$tag" >/dev/null 2>&1 && [[ "$FORCE" != true ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$FORCE" != true ]] && gh release view "$tag" >/dev/null 2>&1; then
             should_build=false
           fi
           {
@@ -85,7 +86,7 @@ jobs:
       - name: Install graphical test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libgtk-3-0 libnss3 libasound2t64 libgbm1
+          sudo apt-get install -y xvfb libgtk-3-0 libnss3 libasound2t64 libgbm1 python3-pil
       - name: Build portable archive and Debian package
         env:
           ARCH: amd64
@@ -103,6 +104,7 @@ jobs:
       - name: Inspect package and checksums
         run: |
           dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb | grep -F ' ./usr/share/icons/hicolor/48x48/apps/workbuddy.png'
           cd dist
           sha256sum --check ./*.sha256
       - uses: actions/upload-artifact@v4
@@ -122,6 +124,7 @@ jobs:
 
   release:
     needs: [prepare, build]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
