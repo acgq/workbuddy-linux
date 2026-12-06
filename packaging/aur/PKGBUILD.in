@@ -28,6 +28,14 @@ package() {
   install -Dm644 "$srcdir/WorkBuddy.desktop" "$pkgdir/usr/share/applications/workbuddy.desktop"
   install -Dm644 "$srcdir/WorkBuddy/resources/app.asar.unpacked/resources/icon.png" \
     "$pkgdir/usr/share/icons/hicolor/1024x1024/apps/workbuddy.png"
+  if [[ -f "$srcdir/WorkBuddy/launcher-icon.png" ]]; then
+    install -Dm644 "$srcdir/WorkBuddy/launcher-icon.png" \
+      "$pkgdir/usr/share/icons/hicolor/48x48/apps/workbuddy.png"
+  else
+    # Keep older portable releases usable when regenerating the recipe.
+    install -Dm644 "$srcdir/WorkBuddy/resources/app.asar.unpacked/resources/icon.png" \
+      "$pkgdir/usr/share/pixmaps/workbuddy.png"
+  fi
   install -Dm644 "$srcdir/WorkBuddy/NOTICE-linux.txt" "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
   install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/packaging-MIT"
 }

@@ -77,7 +77,7 @@ def safe_path(root, relative):
     return result
 
 
-def extract_asar(archive, destination):
+def extract_asar(archive, destination, recover_sidecar=None):
     """Extract packed and sidecar files; never create fake native binaries."""
     destination.mkdir(parents=True)
     sidecar = archive.with_name(archive.name + ".unpacked")
@@ -122,7 +122,10 @@ def extract_asar(archive, destination):
                         # Required Linux bindings are restored and loaded below.
                         skipped.append(relative)
                     else:
-                        raise FileNotFoundError(f"Required ASAR sidecar is missing: {relative}")
+                        data = recover_sidecar(relative, entry) if recover_sidecar else None
+                        if data is None:
+                            raise FileNotFoundError(f"Required ASAR sidecar is missing: {relative}")
+                        target.write_bytes(data)
                 else:
                     offset, count = int(entry["offset"]), entry["size"]
                     if offset < 0 or count < 0 or 8 + size + offset + count > archive.stat().st_size:
@@ -216,6 +219,74 @@ def npm_package(name, version, destination):
     unpack_tar(archive, destination, strip=1)
 
 
+# WorkBuddy 5.12.3 indexes files from these npm packages in its macOS
+# ASAR but omits them from the ZIP sidecar. Only recover entries from pinned
+# packages when the bytes match the authoritative ASAR size and SHA-256.
+ASAR_NPM_RECOVERY = {
+    "@tencent/qimei-node/node_modules/node-addon-api": ("8.1.0", ("bugs", "contributors", "keywords", "scripts")),
+    "node-addon-api": ("8.5.0", ("bugs", "contributors", "keywords", "scripts")),
+    "node-pty/node_modules/node-addon-api": ("7.1.1", ("bugs", "contributors", "keywords", "scripts")),
+    "node-gyp": ("10.3.1", ("keywords", "scripts")),
+    "node-gyp/node_modules/abbrev": ("2.0.0", ("scripts",)),
+    "node-gyp/node_modules/isexe": ("3.1.1", ("scripts",)),
+    "node-gyp/node_modules/nopt": ("7.2.1", ("scripts",)),
+    "node-gyp/node_modules/which": ("4.0.0", ("scripts",)),
+    **{
+        f"node-screenshots-{platform}": ("0.2.8", ("keywords",))
+        for platform in (
+            "darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu", "linux-x64-musl",
+            "win32-arm64-msvc", "win32-x64-msvc",
+        )
+    },
+}
+
+
+def npm_sidecar_recovery(cache):
+    installed = {}
+
+    def recover(relative, entry):
+        for package, (version, removed_fields) in sorted(
+            ASAR_NPM_RECOVERY.items(), key=lambda item: -len(item[0])
+        ):
+            prefix = f"node_modules/{package}/"
+            if relative.startswith(prefix):
+                break
+        else:
+            return None
+        integrity = entry.get("integrity", {})
+        checksum = integrity.get("hash", "")
+        if integrity.get("algorithm") != "SHA256" or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            return None
+        name = package.rsplit("/node_modules/", 1)[-1]
+        key = (name, version)
+        if key not in installed:
+            installed[key] = cache / f"{len(installed)}-{version}"
+            npm_package(name, version, installed[key])
+        filename = relative.removeprefix(prefix)
+        source = safe_path(installed[key], filename)
+        if not source.is_file():
+            return None
+        data = source.read_bytes()
+
+        def matches(data):
+            return len(data) == entry.get("size") and hashlib.sha256(data).hexdigest() == checksum
+
+        if matches(data):
+            return data
+        if filename == "package.json":
+            # Electron's packaging step rewrites these manifests, dropping
+            # non-runtime fields. Verify the normalized bytes too.
+            manifest = json.loads(data)
+            for field in removed_fields:
+                manifest.pop(field, None)
+            data = json.dumps(manifest, indent=2, ensure_ascii=False).encode()
+            if matches(data):
+                return data
+        return None
+
+    return recover
+
+
 def package_json(app, module=None):
     path = app / "node_modules" / module if module else app
     return json.loads((path / "package.json").read_text())
@@ -240,6 +311,18 @@ def patch_linux(app):
         raise ValueError("Upstream enterprise IM startup guard changed; review the Linux patch")
     target.write_text(code)
     return ["Use upstream IM fallback on Linux (native enterprise IM SDK unavailable)"]
+
+
+def make_launcher_icon(source, target):
+    """Prepare a real 48px icon for hicolor desktop menu lookup."""
+    from PIL import Image
+
+    with Image.open(source) as image:
+        icon = image.convert("RGBA")
+        icon.thumbnail((48, 48), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (48, 48))
+        canvas.paste(icon, ((48 - icon.width) // 2, (48 - icon.height) // 2))
+        canvas.save(target, format="PNG")
 
 
 def build(args):
@@ -284,7 +367,10 @@ def build(args):
             copy(entry, port / entry.name)
     resources = port / "resources"
     app = resources / "app.asar.unpacked"
-    skipped = extract_asar(contents / "Resources/app.asar", app)
+    skipped = extract_asar(
+        contents / "Resources/app.asar", app,
+        recover_sidecar=npm_sidecar_recovery(work / "asar-npm-recovery"),
+    )
     patches = patch_linux(app)
     for name in ["wb-guest-sdk", "conversation-report.html", "startup-report.html"]:
         copy(contents / "Resources" / name, resources / name)
@@ -348,6 +434,7 @@ def build(args):
     copy(ROOT / "scripts/launch.sh", port / "launch-workbuddy")
     (port / "launch-workbuddy").chmod(0o755)
     copy(ROOT / "README.md", port / "README-linux.md")
+    make_launcher_icon(app / "resources/icon.png", port / "launcher-icon.png")
     (port / "NOTICE-linux.txt").write_text(
         "Unofficial compatibility package. WorkBuddy and its resources belong to Tencent\n"
         "or their respective rights holders; this package grants no additional license.\n"
@@ -385,6 +472,7 @@ def build(args):
         launch.write_text('#!/bin/sh\nexec /opt/WorkBuddy/launch-workbuddy "$@"\n')
         launch.chmod(0o755)
         copy(ROOT / "WorkBuddy.desktop", package / "usr/share/applications/workbuddy.desktop")
+        copy(port / "launcher-icon.png", package / "usr/share/icons/hicolor/48x48/apps/workbuddy.png")
         copy(app / "resources/icon.png", package / "usr/share/icons/hicolor/1024x1024/apps/workbuddy.png")
         control = package / "DEBIAN/control"
         control.parent.mkdir()

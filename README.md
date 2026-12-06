@@ -10,3 +10,5 @@ Actions 在 Release 发布成功后自动更新 AUR；每天检查更新时也�
 
 也可检查官方下载链接[官方 Linux 版本检查更新接口](https://copilot.tencent.com/v2/update?platform=workbuddy-linux-x64-deb)
 
+
+本地构建和运行单元测试需要 Pillow（Ubuntu/Debian：`sudo apt install python3-pil`）。

@@ -1,11 +1,14 @@
+import hashlib
 import json
 from pathlib import Path
 import plistlib
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from build import electron_version, extract_asar, patch_linux, pack_unpacked_asar, validate_runtime_version
+from build import (electron_version, extract_asar, npm_sidecar_recovery,
+                   patch_linux, pack_unpacked_asar, validate_runtime_version)
 
 
 class BuildTests(unittest.TestCase):
@@ -20,6 +23,47 @@ class BuildTests(unittest.TestCase):
         archive = self.root / "app.asar"
         archive.write_bytes(struct.pack("<II", 4, len(body)) + body + data)
         return archive
+
+    def test_recover_omitted_npm_sidecars_only_with_exact_integrity(self):
+        manifest = {"name": "node-addon-api", "version": "8.5.0", "main": "index.js"}
+        normalized = json.dumps(manifest, indent=2).encode()
+        license_data = b"license text"
+
+        def sidecar_entry(data):
+            return {
+                "unpacked": True,
+                "size": len(data),
+                "integrity": {"algorithm": "SHA256", "hash": hashlib.sha256(data).hexdigest()},
+            }
+
+        archive = self.archive({"node_modules": {"files": {"node-addon-api": {"files": {
+            "package.json": sidecar_entry(normalized),
+            "LICENSE.md": sidecar_entry(license_data),
+        }}}}})
+
+        def mock_install(name, version, destination):
+            self.assertEqual((name, version), ("node-addon-api", "8.5.0"))
+            destination.mkdir(parents=True)
+            (destination / "package.json").write_text(json.dumps({**manifest, "scripts": {"test": "x"}}))
+            (destination / "LICENSE.md").write_bytes(license_data)
+
+        output = self.root / "out"
+        with patch("build.npm_package", side_effect=mock_install) as install:
+            recover = npm_sidecar_recovery(self.root / "npm")
+            extract_asar(archive, output, recover_sidecar=recover)
+            install.assert_called_once()
+            self.assertIsNone(recover("node_modules/unknown/index.js", sidecar_entry(b"data")))
+            bad_index = sidecar_entry(b"license texT")
+            self.assertIsNone(recover("node_modules/node-addon-api/LICENSE.md", bad_index))
+            self.assertIsNone(recover("node_modules/node-addon-api/LICENSE.md", {"unpacked": True}))
+            bad_archive = self.archive({"node_modules": {"files": {"node-addon-api": {"files": {
+                "LICENSE.md": bad_index,
+            }}}}})
+            with self.assertRaisesRegex(FileNotFoundError, "Required ASAR sidecar is missing"):
+                extract_asar(bad_archive, self.root / "bad", recover_sidecar=recover)
+        base = output / "node_modules/node-addon-api"
+        self.assertEqual((base / "package.json").read_bytes(), normalized)
+        self.assertEqual((base / "LICENSE.md").read_bytes(), license_data)
 
     def test_framework_version_is_read_from_source(self):
         # A future source version must not inherit the packaging host's runtime.
