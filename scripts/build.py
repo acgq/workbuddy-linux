@@ -325,6 +325,26 @@ def make_launcher_icon(source, target):
         canvas.save(target, format="PNG")
 
 
+# Official Node.js 22.23.4 SHASUMS256.txt. Tencent's Linux donor can lag
+# behind the macOS application's exact CLI Node runtime requirement.
+NODE_RELEASE_SHA256 = {
+    ("22.23.4", "x64"): "1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce",
+    ("22.23.4", "arm64"): "6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b",
+}
+
+
+def install_cli_node(runtime, version, machine):
+    checksum = NODE_RELEASE_SHA256.get((version, machine))
+    if not checksum:
+        raise ValueError(f"No pinned Node.js {version} Linux {machine} runtime")
+    filename = f"node-v{version}-linux-{machine}.tar.xz"
+    url = f"https://nodejs.org/dist/v{version}/{filename}"
+    archive = download(url, checksum)
+    shutil.rmtree(runtime)
+    unpack_tar(archive, runtime, strip=1)
+    return {"url": url, "sha256": checksum}
+
+
 def build(args):
     arch = os.environ.get("ARCH", "amd64")
     if arch not in ("amd64", "arm64"):
@@ -381,6 +401,7 @@ def build(args):
     runtime_source = app / "main/shell-env-async.js"
     main_code = (runtime_source if runtime_source.exists() else app / "main/index.js").read_text()
     runtime_versions = {}
+    node_runtime_source = linux["url"]
     for name, command, pattern in [
         ("node", "node", r'name:`node`,archiveFile:`node\.tar\.gz`,version:`([^`]+)`'),
         ("python", "python3", r'name:`python`,archiveFile:`python\.tar\.gz`,version:`([^`]+)`'),
@@ -388,7 +409,11 @@ def build(args):
         expected = re.search(pattern, main_code)
         if not expected:
             raise ValueError(f"Source runtime declaration changed: {name}")
-        output = run(resources / "runtime" / name / "bin" / command, "--version", capture_output=True, text=True).stdout.strip()
+        runtime = resources / "runtime" / name
+        output = run(runtime / "bin" / command, "--version", capture_output=True, text=True).stdout.strip()
+        if name == "node" and output != f"v{expected[1]}":
+            node_runtime_source = install_cli_node(runtime, expected[1], machine)
+            output = run(runtime / "bin" / command, "--version", capture_output=True, text=True).stdout.strip()
         if output.removeprefix("v").removeprefix("Python ") != expected[1]:
             raise ValueError(f"Linux donor runtime {output} does not match macOS {name} {expected[1]}")
         runtime_versions[name] = expected[1]
@@ -443,7 +468,7 @@ def build(args):
         "Other third-party notices are retained alongside their packages and runtimes.\n"
         "Sources and platform helper provenance: port-manifest.json.\n")
     manifest = dict(version=version, packagingRevision=PACKAGING_REVISION, source=mac, linuxHelpers=linux,
-                    electron=electron, tencentElectron=runtime_version, electronABI=abi, runtimes=runtime_versions,
+                    electron=electron, tencentElectron=runtime_version, electronABI=abi, runtimes=runtime_versions, nodeRuntimeSource=node_runtime_source,
                     nativeModules=dict(sqlite=sqlite_version, koffi=koffi_version, pty=pty_version, sandbox=sandbox_version,
                                        harness=harness_version),
                     omittedSidecars=skipped, patches=patches,

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from build import (electron_version, extract_asar, npm_sidecar_recovery,
+from build import (electron_version, extract_asar, install_cli_node, npm_sidecar_recovery,
                    patch_linux, pack_unpacked_asar, validate_runtime_version)
 
 
@@ -64,6 +64,21 @@ class BuildTests(unittest.TestCase):
         base = output / "node_modules/node-addon-api"
         self.assertEqual((base / "package.json").read_bytes(), normalized)
         self.assertEqual((base / "LICENSE.md").read_bytes(), license_data)
+
+    def test_cli_node_fallback_requires_pinned_version_and_platform(self):
+        runtime = self.root / "node"
+        runtime.mkdir()
+        with self.assertRaisesRegex(ValueError, "No pinned Node.js"):
+            install_cli_node(runtime, "22.23.3", "x64")
+        self.assertTrue(runtime.is_dir())
+        archive = self.root / "node.tar.xz"
+        with (patch("build.download", return_value=archive) as download,
+              patch("build.unpack_tar") as unpack):
+            provenance = install_cli_node(runtime, "22.23.4", "x64")
+        self.assertEqual(provenance["url"],
+                         "https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz")
+        download.assert_called_once_with(provenance["url"], provenance["sha256"])
+        unpack.assert_called_once_with(archive, runtime, strip=1)
 
     def test_framework_version_is_read_from_source(self):
         # A future source version must not inherit the packaging host's runtime.
