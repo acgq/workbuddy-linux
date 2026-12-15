@@ -8,7 +8,10 @@ const load = createRequire(path.join(app, cliOnly ? 'cli/package.json' : 'packag
 
 (async () => {
   if (!cliOnly) {
-    const daemon = readFileSync(path.join(app, 'main/daemon-bootstrap.js'), 'utf8');
+    const daemonChunks = ['daemon-bootstrap.js', 'daemon-wb-net-routing.js']
+      .map(name => path.join(app, 'main', name)).filter(existsSync);
+    assert.ok(daemonChunks.length, 'Missing WorkBuddy daemon bundle');
+    const daemon = daemonChunks.map(file => readFileSync(file, 'utf8')).join('\n');
     for (const name of ['fork-preload.cjs', 'background-worker.cjs']) {
       if (daemon.includes(name)) {
         assert.ok(existsSync(path.join(app, 'main/preload', name)), `Missing extension preload: ${name}`);
