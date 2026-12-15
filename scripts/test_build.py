@@ -213,6 +213,31 @@ class BuildTests(unittest.TestCase):
                                  f"if(process.platform===`linux`||config()?.isOversea===!0)return {fallback}();"
                                  "return nativeBackend(e)}")
 
+    def test_im_patch_513_layout_preserves_existing_guard(self):
+        main = self.root / "main"
+        main.mkdir()
+        target = main / "daemon-wb-net-routing.js"
+        original = ("function createDesktopImChannelsBackend(e,t){"
+                    "if(n.f()||x.D()?.isOversea===!0)return createUnavailableImChannelsBackend();"
+                    "return nativeBackend(e,t)}")
+        target.write_text(original)
+        patch_linux(self.root)
+        self.assertEqual(target.read_text(), original.replace("if(n.f()", "if(process.platform===`linux`||n.f()"))
+
+    def test_im_patch_refuses_ambiguous_targets_before_writing(self):
+        main = self.root / "main"
+        main.mkdir()
+        code = ("function createDesktopImChannelsBackend(e){"
+                "if(config()?.isOversea===!0)return createUnavailableImChannelsBackend();"
+                "return nativeBackend(e)}")
+        targets = [main / name for name in ("daemon-bootstrap.js", "daemon-wb-net-routing.js")]
+        for target in targets:
+            target.write_text(code)
+        with self.assertRaisesRegex(ValueError, "startup guard changed"):
+            patch_linux(self.root)
+        for target in targets:
+            self.assertEqual(target.read_text(), code)
+
     def test_vendor_runtime_requires_matching_electron_base(self):
         validate_runtime_version("37.10.3", "37.10.3-24")
         with self.assertRaises(ValueError):
