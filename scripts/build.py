@@ -303,12 +303,20 @@ def copy(source, target):
 def patch_linux(app):
     # The new enterprise IM SDK ships only Mach-O/Windows native components.
     # Upstream already has a fallback backend that excludes this extension.
-    target = app / "main/daemon-bootstrap.js"
-    code = target.read_text()
+    main = app / "main"
+    candidates = [
+        main / name for name in ("daemon-bootstrap.js", "daemon-wb-net-routing.js")
+        if (main / name).is_file()
+    ]
     pattern = r"(function createDesktopImChannelsBackend\([^)]*\)\{)if\(([^;]+?isOversea===!0)\)return (create(?:Headless|Unavailable)ImChannelsBackend)\(\);"
-    code, count = re.subn(pattern, r"\1if(process.platform===`linux`||\2)return \3();", code)
-    if count != 1:
+    matches = []
+    for target in candidates:
+        code, count = re.subn(pattern, r"\1if(process.platform===`linux`||\2)return \3();", target.read_text())
+        if count:
+            matches.append((target, code, count))
+    if len(matches) != 1 or matches[0][2] != 1:
         raise ValueError("Upstream enterprise IM startup guard changed; review the Linux patch")
+    target, code, _ = matches[0]
     target.write_text(code)
     return ["Use upstream IM fallback on Linux (native enterprise IM SDK unavailable)"]
 
